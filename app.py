@@ -33,6 +33,7 @@ from reel_agent import (
     get_url_from_page,
     list_existing_urls,
     parse_notion_db_id,
+    page_has_transcript,
     resolve_data_source_id,
     scrape_and_download,
     transcribe_with_mlx_stream,
@@ -276,7 +277,7 @@ with st.sidebar:
     browser = st.selectbox(
         "Browser cookies",
         ["none", "chrome", "safari", "firefox", "edge", "brave"],
-        index=1,
+        index=0,
         help=(
             "If you're logged into Instagram, TikTok, YouTube, etc. in this browser, "
             "the app borrows those cookies to skip rate limits and unlock gated videos."
@@ -543,8 +544,7 @@ with tab_notion:
                         resp = notion.data_sources.query(**kwargs)
                         for p in resp["results"]:
                             total += 1
-                            tprop = p["properties"].get("Transcript", {})
-                            if tprop.get("rich_text"):
+                            if page_has_transcript(notion, p):
                                 with_transcript += 1
                         if not resp.get("has_more"):
                             break
@@ -588,8 +588,8 @@ with tab_notion:
             with c1:
                 do_force = st.checkbox(
                     "Include already-done rows",
-                    value=(empty == 0),
-                    help="Off = only rows with empty Transcript. On = every row.",
+                    value=False,
+                    help="Off = only rows without a transcript. On = every row; may append another transcript.",
                 )
             with c2:
                 limit = st.number_input("Cap", min_value=0, value=0, help="0 = run them all", label_visibility="visible")
@@ -610,6 +610,7 @@ with tab_notion:
                     if not matched:
                         raise RuntimeError("Reconnect — the matching integration was removed.")
                     notion = get_notion_client(matched["token"])
+                    st.session_state.pop("notion_rows", None)
                     rows = list(fetch_pending_rows(
                         notion, st.session_state["notion_db_id"], do_force,
                         title_contains=title_filter or None,

@@ -673,6 +673,9 @@ with tab_notion:
                                 st.write(f"---\n**Row {i} of {count}** · `{url}`")
                                 data = None
                                 try:
+                                    if not do_force and page_has_transcript(notion, page):
+                                        st.write("   Already transcribed — skipped")
+                                        continue
                                     data = process_url(url, log)
                                 except Exception as e:
                                     failed += 1

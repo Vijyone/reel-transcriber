@@ -37,7 +37,7 @@ import threading
 import time
 import tempfile
 from dataclasses import dataclass
-from typing import Iterator, Optional, Tuple
+from typing import Iterator, List, Optional, Tuple
 
 from dotenv import load_dotenv
 from notion_client import Client as NotionClient
@@ -119,32 +119,57 @@ def resolve_data_source_id(notion: NotionClient, db_id: str) -> str:
     return data_sources[0]["id"]
 
 
+def page_has_transcript(notion: NotionClient, page: dict) -> bool:
+    """Recognize legacy Transcript properties and current page-body transcripts."""
+    prop = page.get("properties", {}).get(PROP_TRANSCRIPT, {})
+    if any((item.get("plain_text") or item.get("text", {}).get("content", "")).strip()
+           for item in prop.get("rich_text", [])):
+        return True
+    cursor = None
+    after_heading = False
+    while True:
+        kwargs = {"block_id": page["id"], "page_size": 100}
+        if cursor:
+            kwargs["start_cursor"] = cursor
+        resp = notion.blocks.children.list(**kwargs)
+        for block in resp.get("results", []):
+            kind = block.get("type")
+            items = block.get(kind, {}).get("rich_text", [])
+            text = "".join(item.get("plain_text") or item.get("text", {}).get("content", "")
+                           for item in items)
+            if kind == "heading_3":
+                after_heading = text.strip() == "🎙️ Transcript"
+            elif kind in ("heading_1", "heading_2"):
+                after_heading = False
+            elif after_heading and kind == "paragraph" and text.strip():
+                return True
+        if not resp.get("has_more"):
+            return False
+        cursor = resp.get("next_cursor")
+        if not cursor:
+            raise RuntimeError("Notion returned an incomplete block pagination cursor.")
+
+
 def fetch_pending_rows(notion: NotionClient, db_id: str, force: bool, title_contains: Optional[str] = None):
-    """Yield Notion pages that still need processing."""
+    """Yield matching pages, skipping existing transcripts unless forced."""
     data_source_id = resolve_data_source_id(notion, db_id)
+    title_column = get_notion_title_column(notion, db_id) if title_contains else None
     cursor = None
     while True:
         kwargs = {"data_source_id": data_source_id, "page_size": 100}
         if cursor:
             kwargs["start_cursor"] = cursor
-
-        filters = []
-        if not force and not title_contains:
-            filters.append({"property": PROP_TRANSCRIPT, "rich_text": {"is_empty": True}})
         if title_contains:
-            filters.append({"property": "Name", "title": {"contains": title_contains}})
-        if len(filters) == 1:
-            kwargs["filter"] = filters[0]
-        elif len(filters) > 1:
-            kwargs["filter"] = {"and": filters}
-
+            kwargs["filter"] = {"property": title_column, "title": {"contains": title_contains}}
         resp = notion.data_sources.query(**kwargs)
         for page in resp["results"]:
-            yield page
-
+            if force or not page_has_transcript(notion, page):
+                yield page
         if not resp.get("has_more"):
             return
         cursor = resp.get("next_cursor")
+        if not cursor:
+            raise RuntimeError("Notion returned an incomplete data source pagination cursor.")
 
 
 def get_url_from_page(page) -> Optional[str]:
@@ -1031,7 +1056,8 @@ def process_row(
     if dry_run:
         return "dry-run"
 
-    update_notion_row(notion, page_id, data, status="Done")
+    update_notion_row(notion, page_id, data, status="Done",
+                      available_props=set(page.get("properties", {})))
     return "ok"
 
 
@@ -1058,7 +1084,9 @@ def main():
 
     load_dotenv()
     notion_token = os.environ["NOTION_TOKEN"]
-    notion_db_id = os.environ["NOTION_DATABASE_ID"]
+    notion_db_id = parse_notion_db_id(os.environ["NOTION_DATABASE_ID"])
+    if not notion_db_id:
+        parser.error("NOTION_DATABASE_ID must be a valid Notion database URL or ID")
     notion = NotionClient(auth=notion_token)
 
     transcribe_fn = lambda path: transcribe_with_mlx(path, model_size=args.model)

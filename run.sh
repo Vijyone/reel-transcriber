@@ -12,5 +12,6 @@ export TOKENIZERS_PARALLELISM=false
 export HF_HUB_DISABLE_TELEMETRY=1
 
 exec streamlit run app.py \
+  --server.address 127.0.0.1 \
   --server.port 8501 \
   --browser.gatherUsageStats false
